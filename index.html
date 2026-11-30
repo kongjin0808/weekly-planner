@@ -618,6 +618,38 @@
       return `${y}-${m}-${d}`;
     }
 
+    function weekKeyOfDate(date) {
+      const sun = new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay());
+      return `${sun.getFullYear()}-${String(sun.getMonth() + 1).padStart(2, '0')}-${String(sun.getDate()).padStart(2, '0')}`;
+    }
+
+    // One-off events are stored as recurrence 'week_YYYY-MM-DD' so the week survives
+    // any backend that drops extra fields. Legacy 'this-week' events get stamped once.
+    function normalizeTimetable(list) {
+      return (list || []).map(ev => {
+        if (!ev || !ev.recurrence || ev.recurrence === 'every-week') return ev;
+        if (ev.recurrence.startsWith('week_')) { ev.weekKey = ev.recurrence.slice(5); return ev; }
+        let key = ev.weekKey;
+        if (!key) {
+          let d = null;
+          const m = /^ev_(\d{10,})_/.exec(ev.id || '');
+          if (m) d = new Date(parseInt(m[1], 10));
+          else if (ev.createdAt) d = new Date(ev.createdAt);
+          else if (ev.updatedAt) d = new Date(ev.updatedAt);
+          key = (d && !isNaN(d)) ? weekKeyOfDate(d) : getWeekKey(0);
+        }
+        ev.weekKey = key;
+        ev.recurrence = 'week_' + key;
+        return ev;
+      });
+    }
+
+    function isEventInWeek(ev, weekKey) {
+      if (!ev.recurrence || ev.recurrence === 'every-week') return true;
+      if (ev.recurrence.startsWith('week_')) return ev.recurrence.slice(5) === weekKey;
+      return ev.weekKey === weekKey;
+    }
+
     function getWeekDateRange(offset = currentWeekOffset) {
       const sun = getSundayOfOffset(offset);
       const sat = new Date(sun);
@@ -807,7 +839,8 @@
         if (raw) {
           const list = JSON.parse(raw);
           const initialCount = list.length;
-          timetable = list.filter(item => item.recurrence === 'every-week');
+          const nowKey = getWeekKey(0);
+          timetable = normalizeTimetable(list).filter(item => item.recurrence === 'every-week' || item.recurrence.slice(5) >= nowKey);
           if (timetable.length !== initialCount) {
             saveLocalData();
             document.getElementById('reset-banner').classList.remove('hidden');
@@ -868,23 +901,7 @@
       overlay.innerHTML = '';
 
       const currentWeekKey = getWeekKey(currentWeekOffset);
-      const filteredEvents = timetable.filter(ev => {
-        // Weekly recurring classes appear across all weeks
-        if (!ev.recurrence || ev.recurrence === 'every-week') return true;
-        // One-off events with explicit weekKey
-        if (ev.weekKey) {
-          return ev.weekKey === currentWeekKey;
-        }
-        // One-off events stored as 'week_YYYY-MM-DD'
-        if (ev.recurrence.startsWith('week_')) {
-          return ev.recurrence.replace('week_', '') === currentWeekKey;
-        }
-        // Legacy 'this-week' without weekKey is shown on week offset 0
-        if (ev.recurrence === 'this-week') {
-          return currentWeekOffset === 0;
-        }
-        return true;
-      });
+      const filteredEvents = timetable.filter(ev => isEventInWeek(ev, currentWeekKey));
 
       filteredEvents.forEach(ev => {
         const dayIndex = DAYS.indexOf(ev.day);
@@ -1004,7 +1021,7 @@
 
       if (recurrenceChoice === 'this-week') {
         finalWeekKey = currentWeekKey;
-        finalRecurrence = currentWeekOffset === 0 ? 'this-week' : ('week_' + currentWeekKey);
+        finalRecurrence = 'week_' + currentWeekKey;
       }
 
       if (editingEventId) {
@@ -1347,7 +1364,7 @@
       const kRaw = localStorage.getItem('planner_tasks');
 
       if (tRaw) {
-        timetable = JSON.parse(tRaw);
+        timetable = normalizeTimetable(JSON.parse(tRaw));
       } else {
         timetable = [
           {
@@ -1461,7 +1478,7 @@
         const res = await fetch(`${syncUrl}?action=getData&_ts=${Date.now()}`);
         const data = await res.json();
         if (data && ((data.timetable && data.timetable.length > 0) || (data.tasks && data.tasks.length > 0))) {
-          timetable = data.timetable || [];
+          timetable = normalizeTimetable(data.timetable || []);
           tasks = data.tasks || [];
           tasks.forEach(t => {
             t.deadline = formatDeadlineString(t.deadline);
@@ -1519,7 +1536,7 @@
         if (!res.ok) return;
         const data = await res.json();
         if (data && ((Array.isArray(data.timetable) && data.timetable.length > 0) || (Array.isArray(data.tasks) && data.tasks.length > 0))) {
-          const incomingTimetable = data.timetable || [];
+          const incomingTimetable = normalizeTimetable(data.timetable || []);
           const incomingTasks = data.tasks || [];
           incomingTasks.forEach(t => {
             t.deadline = formatDeadlineString(t.deadline);
@@ -1595,7 +1612,7 @@
         const res = await fetch(`${syncUrl}?action=getData&_ts=${Date.now()}`);
         const data = await res.json();
         if (data && data.timetable && data.tasks) {
-          timetable = data.timetable;
+          timetable = normalizeTimetable(data.timetable);
           tasks = data.tasks;
           tasks.forEach(t => {
             t.deadline = formatDeadlineString(t.deadline);
@@ -2328,13 +2345,7 @@
       const dateFormatted = `${daysFull[todayIdx]}, ${now.getDate()} ${monthsShort[now.getMonth()]}`;
 
       const currentWeekKey = getWeekKey(0);
-      const dayEvents = timetable.filter(ev => {
-        if (ev.day !== dayKey) return false;
-        if (!ev.recurrence || ev.recurrence === 'every-week') return true;
-        if (ev.weekKey) return ev.weekKey === currentWeekKey;
-        if (ev.recurrence.startsWith('week_')) return ev.recurrence.replace('week_', '') === currentWeekKey;
-        return true;
-      });
+      const dayEvents = timetable.filter(ev => ev.day === dayKey && isEventInWeek(ev, currentWeekKey));
       dayEvents.sort((a, b) => a.startHour - b.startHour);
 
       const count = dayEvents.length;
